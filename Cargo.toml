@@ -19,7 +19,7 @@ eframe = { version = "0.38", default-features = false, features = [
     "x11",
 ] }
 egui = "0.38"
-rfd = { version = "0.16", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "tokio"] }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

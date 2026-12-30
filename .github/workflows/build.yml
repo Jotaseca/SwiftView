@@ -31,7 +31,7 @@ jobs:
 
   macos-universal:
     name: macOS Universal (arm64 + x86_64)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
