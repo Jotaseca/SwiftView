@@ -4,6 +4,19 @@
 
 Browse folders as an interactive node tree on an infinite dotted canvas, expand any directory with a click, and open individual files in resizable, scrollable, syntax-highlighted editor rectangles — saving each file independently.
 
+## Preview
+
+### Radial View
+
+
+<img width="1104" height="946" alt="Screenshot 2026-12-30 at 13 21 26" src="https://github.com/Jotaseca/SwiftView/blob/main/demo/radial.png" />
+
+### Tree View
+
+
+<img width="1048" height="1163" alt="Screenshot 2026-12-30 at 13 21 58" src="https://github.com/Jotaseca/SwiftView/blob/main/demo/tree.png" />
+
+
 ## Features
 
 - **Spatial Directory Tree & Color-Coded Bubbles**: Click any folder node to expand or collapse its contents into color-coded nested bubbles on an infinite dotted canvas with spring animations and zero-crossing radial arrows.
@@ -16,6 +29,8 @@ Browse folders as an interactive node tree on an infinite dotted canvas, expand 
   - **macOS**: Apple Silicon (`aarch64-apple-darwin`) + Intel (`x86_64-apple-darwin`) universal binary & `.app` bundle
   - **Windows**: `x86_64-pc-windows-msvc` & `aarch64-pc-windows-msvc`
   - **Linux**: `x86_64-unknown-linux-gnu` & `aarch64-unknown-linux-gnu`
+- **Edit multiple files at once**:
+<img width="1682" height="1135" alt="Screenshot 2026-12-30 at 13 22 31" src="https://github.com/Jotaseca/SwiftView/blob/main/demo/tree_multiple.png" />
 
 ## Running Locally
 
