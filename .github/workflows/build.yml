@@ -39,12 +39,17 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - name: Build macOS Universal binary & .app bundle
         run: bash scripts/build-macos-universal.sh
+      - name: Create DMG
+        run: |
+          mkdir -p dmg-root
+          unzip -q dist/SwiftView-macos-universal.zip -d dmg-root
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname SwiftView -srcfolder dmg-root -ov -format UDZO dist/SwiftView.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: SwiftView-macos-universal
-          path: |
-            dist/SwiftView-macos-universal.tar.gz
-            dist/SwiftView-macos-universal.zip
+          path: dist/SwiftView.dmg
+          if-no-files-found: error
 
   windows:
     name: Windows (${{ matrix.arch }})
@@ -64,15 +69,16 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }}
-      - name: Package zip
+      - name: Copy exe
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/release/SwiftView.exe" -DestinationPath "dist/SwiftView-windows-${{ matrix.arch }}.zip"
+          Copy-Item "target/${{ matrix.target }}/release/SwiftView.exe" "dist/SwiftView-${{ matrix.arch }}.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: SwiftView-windows-${{ matrix.arch }}
-          path: dist/SwiftView-windows-${{ matrix.arch }}.zip
+          path: dist/SwiftView-${{ matrix.arch }}.exe
+          if-no-files-found: error
 
   linux:
     name: Linux (${{ matrix.arch }})
@@ -101,11 +107,12 @@ jobs:
       - name: Package tarball
         run: |
           mkdir -p dist
-          tar -C "target/${{ matrix.target }}/release" -czf "dist/SwiftView-linux-${{ matrix.arch }}.tar.gz" SwiftView
+          tar -C "target/${{ matrix.target }}/release" -cf "dist/SwiftView-linux-${{ matrix.arch }}.tar" SwiftView
       - uses: actions/upload-artifact@v4
         with:
           name: SwiftView-linux-${{ matrix.arch }}
-          path: dist/SwiftView-linux-${{ matrix.arch }}.tar.gz
+          path: dist/SwiftView-linux-${{ matrix.arch }}.tar
+          if-no-files-found: error
 
   publish-release:
     name: Publish GitHub Release
