@@ -20,7 +20,7 @@ use crate::layout::{
 use crate::theme::{DIR_BOLD_FONT_FAMILY, Palette, SubdirColors, ThemeMode};
 use crate::tree::{FileTree, NodeId};
 
-pub const MIN_ZOOM: f32 = 0.22;
+pub const MIN_ZOOM: f32 = 0.01;
 pub const MAX_ZOOM: f32 = 2.40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,7 @@ pub struct Camera {
     /// World-space coordinate at the center of the canvas viewport.
     pub center: Vec2,
     pub zoom: f32,
+    pub viewport: Option<Vec2>,
     target_center: Option<Vec2>,
     target_zoom: Option<f32>,
 }
@@ -44,6 +45,7 @@ impl Default for Camera {
         Self {
             center: Vec2::ZERO,
             zoom: 1.0,
+            viewport: None,
             target_center: None,
             target_zoom: None,
         }
@@ -73,6 +75,17 @@ impl Camera {
     pub fn animate_to(&mut self, center: Vec2, zoom: f32) {
         self.target_center = Some(center);
         self.target_zoom = Some(zoom.clamp(MIN_ZOOM, MAX_ZOOM));
+    }
+
+    fn resize_to_canvas(&mut self, tree: &FileTree, canvas: Rect) {
+        let size = canvas.size();
+        if size.x <= 60.0 || size.y <= 60.0 || self.viewport == Some(size) {
+            return;
+        }
+        self.viewport = Some(size);
+        if let Some(bounds) = compute_tree_bounds(tree) {
+            self.fit_rect(bounds, canvas, true);
+        }
     }
 
     pub fn fit_rect(&mut self, world_bounds: Rect, canvas_rect: Rect, instant: bool) {
@@ -194,6 +207,7 @@ pub fn render_canvas(
     let pal = Palette::for_mode(settings.theme_mode);
 
     let canvas_rect = ui.available_rect_before_wrap();
+    camera.resize_to_canvas(tree, canvas_rect);
     let painter = ui.painter().with_clip_rect(canvas_rect);
 
     // 1. Canvas background + dotted grid (matching the sketch!)
@@ -238,7 +252,11 @@ pub fn render_canvas(
         None
     };
 
-    let minimap_rect = if settings.show_minimap && !is_maximized {
+    let minimap_rect = if settings.show_minimap
+        && !is_maximized
+        && canvas_rect.width() >= 320.0
+        && canvas_rect.height() >= 240.0
+    {
         Some(compute_minimap_rect(canvas_rect))
     } else {
         None
@@ -762,7 +780,7 @@ pub fn render_canvas(
         apply_node_drag(tree, id, delta, move_subtree);
     }
     for dropped_id in drag_finished {
-        resolve_overlaps_around(tree, dropped_id);
+        resolve_overlaps_around(tree, dropped_id, settings.layout_mode);
     }
 
     // 6. Render open scrollable file editor rectangles (or maximized focus editor overlay)
@@ -833,14 +851,14 @@ pub fn render_canvas(
                 apply_node_drag(tree, id, world_delta, false);
             }
             EditorAction::DragNodeStopped(id) => {
-                resolve_overlaps_around(tree, id);
+                resolve_overlaps_around(tree, id, settings.layout_mode);
             }
             EditorAction::Resize { id, new_world_size } => {
                 if let Some(n) = tree.get_mut(id) {
                     n.editor_size = new_world_size;
                     n.pinned = true;
                 }
-                resolve_overlaps_around(tree, id);
+                resolve_overlaps_around(tree, id, settings.layout_mode);
             }
             EditorAction::ZoomToFitNode(id) => actions.push(CanvasAction::FocusAndZoomNode(id)),
         }
@@ -970,7 +988,7 @@ fn draw_directory_bubble(
 
     // Subtle elevation shadow for Workspace Root (0) and Major Top-Level Directories (1)
     if bubble.depth <= 1 && layout_mode == LayoutMode::Radial {
-        let shadow_off = if bubble.depth == 0 { 6.0 } else { 4.5 } * zoom.clamp(0.5, 1.2);
+        let shadow_off = if bubble.depth == 0 { 6.0 } else { 4.5 } * zoom.min(1.2);
         let shadow_alpha = if theme_mode.is_dark() { 82 } else { 26 };
         painter.rect_filled(
             b_screen.translate(Vec2::new(0.0, shadow_off)),
@@ -981,7 +999,7 @@ fn draw_directory_bubble(
 
     // Soft outer glow halo around the Workspace Root Hub so you can spot root instantly
     if bubble.depth == 0 && layout_mode == LayoutMode::Radial {
-        let halo = b_screen.expand((4.5 * zoom.clamp(0.6, 1.3)).clamp(2.5, 6.5));
+        let halo = b_screen.expand((4.5 * zoom).min(6.5));
         let halo_col = Color32::from_rgba_unmultiplied(
             sc.accent.r(),
             sc.accent.g(),
@@ -991,7 +1009,7 @@ fn draw_directory_bubble(
         painter.rect_stroke(
             halo,
             CornerRadius::same(radius.saturating_add(3)),
-            Stroke::new((2.0 * zoom.clamp(0.65, 1.25)).clamp(1.2, 2.8), halo_col),
+            Stroke::new((2.0 * zoom).min(2.8), halo_col),
             StrokeKind::Outside,
         );
     }
@@ -1090,7 +1108,7 @@ fn draw_arrowhead(
     if tangent.length_sq() < 1e-4 {
         return;
     }
-    let head_len = (7.5 * zoom.clamp(0.60, 1.25)).clamp(4.5, 10.5);
+    let head_len = (7.5 * zoom).min(10.5);
     let wing_angle = 0.46_f32;
     let back = -tangent.normalized();
     let left = rotate_vec(back, wing_angle) * head_len;
@@ -1147,7 +1165,7 @@ fn draw_ltr_trunk(
                 .get(&trunk.parent_id)
                 .map(|&idx| SubdirColors::for_index(idx, 1, theme_mode).bubble_border)
                 .unwrap_or(pal.edge_normal);
-            let r_max = (9.0 * camera.zoom).clamp(3.0, 12.0);
+            let r_max = (9.0 * camera.zoom).min(12.0);
 
             // Parent horizontal stem into the vertical bus
             painter.line_segment(
@@ -1400,7 +1418,7 @@ fn draw_node_pill(
         return;
     }
 
-    let base_font = if is_dir {
+    let font_size = if is_dir {
         match depth {
             0 => 16.0,
             1 => 14.6,
@@ -1410,7 +1428,24 @@ fn draw_node_pill(
     } else {
         11.3
     };
-    let font_size = (base_font * zoom).clamp(6.8, 25.0);
+    let painter = &painter.with_clip_rect(rect);
+    if rect.height() < font_size * 1.15 {
+        return;
+    }
+    let draw_label = |left: f32, right: f32, font: FontId, color: Color32| {
+        let width = right - left;
+        if width < font.size {
+            return;
+        }
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        let galley = painter.layout_job(job);
+        let pos = Pos2::new(left, rect.center().y - galley.size().y * 0.5);
+        painter.galley(pos, galley.clone(), color);
+        if is_dir && !has_bold_font {
+            painter.galley(pos + Vec2::new(0.65, 0.0), galley, color);
+        }
+    };
     let pad_x = (if is_dir && depth <= 1 { 10.0 } else { 8.0 } * zoom).clamp(3.5, 15.0);
 
     if is_dir {
@@ -1456,11 +1491,12 @@ fn draw_node_pill(
         // Reserve right-side badge width (ROOT tag + count badge)
         let mut right_cursor = rect.max.x - pad_x * 0.65;
         if let Some(count) = child_count
-            && zoom >= 0.45
+            && rect.height() >= 20.0
+            && right_cursor - fx - fw > 55.0 + count.to_string().len() as f32 * 6.4
         {
             let badge_text = count.to_string();
-            let badge_w = (badge_text.len() as f32 * 6.4 + 9.0) * zoom.clamp(0.65, 1.2);
-            let badge_h = (15.5 * icon_scale.min(1.12)) * zoom.clamp(0.65, 1.2);
+            let badge_w = badge_text.len() as f32 * 6.4 + 9.0;
+            let badge_h = 15.5 * icon_scale.min(1.12);
             let badge_rect = Rect::from_center_size(
                 Pos2::new(right_cursor - badge_w * 0.5, rect.center().y),
                 Vec2::new(badge_w, badge_h),
@@ -1470,16 +1506,16 @@ fn draw_node_pill(
                 badge_rect.center(),
                 Align2::CENTER_CENTER,
                 badge_text,
-                FontId::proportional((9.6 * zoom).clamp(6.8, 14.0)),
+                FontId::proportional(9.6),
                 pal.badge_text,
             );
             right_cursor = badge_rect.min.x - (5.0 * zoom).clamp(2.5, 7.0);
         }
 
         // Prominent "ROOT" accent pill badge on Workspace Root (depth 0)
-        if depth == 0 && zoom >= 0.38 {
-            let tag_w = (36.0 * zoom).clamp(20.0, 48.0);
-            let tag_h = (16.5 * zoom).clamp(10.0, 22.0);
+        if depth == 0 && right_cursor - fx - fw > 88.0 {
+            let tag_w = 36.0;
+            let tag_h = 16.5;
             let tag_rect = Rect::from_center_size(
                 Pos2::new(right_cursor - tag_w * 0.5, rect.center().y),
                 Vec2::new(tag_w, tag_h),
@@ -1489,7 +1525,7 @@ fn draw_node_pill(
                 tag_rect.center(),
                 Align2::CENTER_CENTER,
                 "ROOT",
-                FontId::proportional((8.8 * zoom).clamp(6.2, 12.0)),
+                FontId::proportional(8.8),
                 Color32::WHITE,
             );
             right_cursor = tag_rect.min.x - (6.0 * zoom).clamp(3.0, 8.0);
@@ -1497,10 +1533,6 @@ fn draw_node_pill(
 
         // 3. Bold directory name
         let text_x = fx + fw + (5.5 * zoom).clamp(3.0, 8.5);
-        let avail_text_w = (right_cursor - text_x).max(font_size * 2.0);
-        let max_chars = (avail_text_w / (font_size * 0.56)).max(4.0) as usize;
-        let display_name = truncate_label(name, max_chars);
-
         let dir_font = if has_bold_font {
             FontId::new(
                 font_size,
@@ -1509,23 +1541,7 @@ fn draw_node_pill(
         } else {
             FontId::proportional(font_size)
         };
-        let text_pos = Pos2::new(text_x, rect.center().y);
-        painter.text(
-            text_pos,
-            Align2::LEFT_CENTER,
-            &display_name,
-            dir_font.clone(),
-            pal.dir_text,
-        );
-        if !has_bold_font {
-            painter.text(
-                Pos2::new(text_pos.x + (0.65 * zoom).clamp(0.35, 1.0), text_pos.y),
-                Align2::LEFT_CENTER,
-                display_name,
-                dir_font,
-                pal.dir_text,
-            );
-        }
+        draw_label(text_x, right_cursor, dir_font, pal.dir_text);
     } else {
         // File extension color dot
         let dot_r = (3.6 * zoom).clamp(2.0, 5.5);
@@ -1538,18 +1554,12 @@ fn draw_node_pill(
         painter.circle_filled(dot_pos, dot_r, dot_col);
 
         let text_x = dot_pos.x + dot_r + (6.5 * zoom).clamp(3.0, 9.0);
-        let max_chars = ((rect.width() - (text_x - rect.min.x) - 10.0 * zoom) / (font_size * 0.55))
-            .max(4.0) as usize;
-        let display_name = truncate_label(name, max_chars);
-
-        painter.text(
-            Pos2::new(text_x, rect.center().y),
-            Align2::LEFT_CENTER,
-            display_name,
+        draw_label(
+            text_x,
+            rect.max.x - pad_x - if is_dirty { 8.0 } else { 0.0 },
             FontId::monospace(font_size * 0.94),
             dim(pal.file_text),
         );
-
         // Unsaved dirty dot on far right
         if is_dirty {
             painter.circle_filled(
@@ -1561,19 +1571,11 @@ fn draw_node_pill(
     }
 }
 
-fn truncate_label(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars || max_chars <= 2 {
-        s.to_owned()
-    } else {
-        let mut out: String = s.chars().take(max_chars - 1).collect();
-        out.push('…');
-        out
-    }
-}
-
 fn compute_minimap_rect(canvas_rect: Rect) -> Rect {
-    let size = Vec2::new(210.0, 142.0);
+    let size = Vec2::new(210.0, 142.0)
+        * (canvas_rect.width() / 840.0)
+            .min(canvas_rect.height() / 568.0)
+            .clamp(0.0, 1.0);
     let pad = 14.0;
     Rect::from_min_size(
         Pos2::new(
@@ -1795,6 +1797,9 @@ fn draw_drop_target_highlight(
         .unwrap_or("folder");
     let badge_text = format!("Move {item_name} -> {dir_name}/");
     let badge_w = (badge_text.chars().count() as f32 * 6.8 + 18.0).clamp(130.0, 320.0);
+    if canvas_rect.width() < badge_w + 16.0 {
+        return;
+    }
     let badge_pos = Pos2::new(
         (r.center().x).clamp(
             canvas_rect.min.x + badge_w * 0.5 + 8.0,
@@ -2110,6 +2115,77 @@ pub fn focus_world_rect_for_node(tree: &FileTree, id: NodeId) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn label_font_stays_constant_across_zoom_levels() {
+        let ctx = egui::Context::default();
+        for zoom in [0.65, 1.0, 2.0] {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                let rect =
+                    Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(160.0, 25.0) * zoom);
+                draw_node_pill(
+                    ui.painter(),
+                    rect,
+                    "example.rs",
+                    false,
+                    1,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    None,
+                    false,
+                    zoom,
+                    Palette::for_mode(ThemeMode::Dark),
+                );
+            });
+            frame.textures_delta.clear();
+            let label = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) => Some(text),
+                    _ => None,
+                })
+                .expect("visible file label");
+            assert_eq!(
+                label.galley.job.sections[0].format.font_id.size,
+                11.3 * 0.94
+            );
+            assert!(label.galley.size().x <= 160.0 * zoom);
+        }
+    }
+
+    #[test]
+    fn resize_fits_large_tree_and_preserves_manual_zoom_between_resizes() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..60 {
+            std::fs::write(tmp.path().join(format!("{i}.rs")), "").unwrap();
+        }
+        let mut tree = FileTree::open_directory(tmp.path().to_owned(), false).unwrap();
+        crate::layout::layout_tree(&mut tree, LayoutMode::LeftToRight, true);
+        let mut camera = Camera::default();
+        camera.resize_to_canvas(
+            &tree,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 900.0)),
+        );
+        let initial = camera.zoom;
+        let small = Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 280.0));
+        camera.resize_to_canvas(&tree, small);
+        assert!(camera.zoom < initial && camera.zoom < 0.22);
+        assert!(small.contains_rect(
+            camera.world_rect_to_screen(small, compute_tree_bounds(&tree).unwrap())
+        ));
+        camera.zoom_at(small, small.center(), 2.0);
+        let manual = camera.zoom;
+        camera.resize_to_canvas(&tree, small);
+        assert_eq!(camera.zoom, manual);
+    }
 
     #[test]
     fn camera_world_screen_roundtrip_and_zoom_anchor() {

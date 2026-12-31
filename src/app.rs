@@ -53,7 +53,6 @@ pub struct SwiftViewApp {
     active_dialog: Option<ActiveDialog>,
     toast: Option<ToastMessage>,
 
-    needs_initial_fit: bool,
     last_canvas_rect: Rect,
     theme_applied: Option<ThemeMode>,
     fonts_installed: bool,
@@ -85,7 +84,6 @@ impl SwiftViewApp {
         storage.apply_global_prefs(&mut settings);
 
         let mut camera = Camera::default();
-        let mut needs_initial_fit = true;
         let mut watcher_needs_start = false;
 
         let (mut tree, toast) = match initial_dir {
@@ -98,7 +96,6 @@ impl SwiftViewApp {
                             storage.restore_workspace(&mut t, &mut camera, &mut settings);
                         if restored {
                             layout_tree(&mut t, settings.layout_mode, false);
-                            needs_initial_fit = false;
                         } else {
                             layout_tree(&mut t, settings.layout_mode, true);
                         }
@@ -145,7 +142,6 @@ impl SwiftViewApp {
             focus_search: false,
             active_dialog: None,
             toast,
-            needs_initial_fit,
             last_canvas_rect: Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 760.0)),
             theme_applied: None,
             fonts_installed: false,
@@ -263,10 +259,9 @@ impl SwiftViewApp {
 
                 if restored {
                     layout_tree(&mut new_tree, self.settings.layout_mode, false);
-                    self.needs_initial_fit = false;
                 } else {
+                    self.camera = Camera::default();
                     layout_tree(&mut new_tree, self.settings.layout_mode, true);
-                    self.needs_initial_fit = true;
                 }
 
                 self.selected_node = new_tree.root_id;
@@ -1058,6 +1053,8 @@ impl eframe::App for SwiftViewApp {
         let ctx = ui.ctx().clone();
 
         if !self.fonts_installed {
+            // The canvas owns Cmd/Ctrl +/- and 0. Keep egui text at the system scale.
+            ctx.options_mut(|options| options.zoom_with_keyboard = false);
             self.settings.has_bold_font = install_bold_font(&ctx);
             self.fonts_installed = true;
         }
@@ -1202,11 +1199,6 @@ impl eframe::App for SwiftViewApp {
         });
 
         self.last_canvas_rect = canvas_rect;
-        if self.needs_initial_fit && canvas_rect.width() > 60.0 && canvas_rect.height() > 60.0 {
-            self.fit_view(true);
-            self.needs_initial_fit = false;
-        }
-
         self.handle_canvas_actions(&ctx, canvas_actions);
 
         // 4. Quick-Jump Fuzzy Palette Overlay
@@ -1292,10 +1284,6 @@ mod tests {
                         &self.settings,
                     );
                     self.last_canvas_rect = rect;
-                    if self.needs_initial_fit {
-                        self.fit_view(true);
-                        self.needs_initial_fit = false;
-                    }
                     self.handle_canvas_actions(ui.ctx(), acts);
                 });
 
@@ -1331,8 +1319,8 @@ mod tests {
         // Frame 1: Dark Radial mode + extension filter
         app.ext_filter = Some("rs".to_owned());
         app.render_frame_for_test(&ctx);
-        assert!(!app.needs_initial_fit);
 
+        assert!(app.camera.viewport.is_some());
         // Open quick-jump palette and verify it renders cleanly
         app.open_quick_jump();
         app.render_frame_for_test(&ctx);

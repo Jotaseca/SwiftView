@@ -267,14 +267,9 @@ pub fn radial_arrow_bezier(from_rect: Rect, to_rect: Rect) -> [Pos2; 4] {
     let start = rect_boundary_point(from_rect.expand(4.0), to_center);
     let end = rect_boundary_point(to_rect.expand(5.0), from_center);
     let v = end - start;
-    let len = v.length().max(1.0);
-    let unit = v / len;
-    let perp = Vec2::new(-unit.y, unit.x);
-    let bend_sign = if (unit.x * unit.y) >= 0.0 { 1.0 } else { -1.0 };
-    let bend = (len * 0.055).min(14.0) * bend_sign;
-    let c1 = start + v * 0.34 + perp * bend;
-    let c2 = start + v * 0.68 + perp * (bend * 0.55);
-    [start, c1, c2, end]
+    // Keep each connector on its own ray from the hub, even for
+    // adjacent destinations with very different distances.
+    [start, start + v / 3.0, end - v / 3.0, end]
 }
 
 fn eval_cubic_bezier(pts: [Pos2; 4], t: f32) -> Pos2 {
@@ -590,7 +585,12 @@ pub fn layout_tree_with_options(
     }
 
     let visible = tree.visible_nodes();
-    if any_pinned || has_any_overlap_targets(tree, &visible) {
+    if any_pinned && branches_clear(tree, root_id, 0, mode).is_none() {
+        // A saved pin can now be inside a different branch after disk changes.
+        layout_tree_with_options(tree, mode, true, Some(root_id), animate);
+        return;
+    }
+    if has_any_overlap_targets(tree, &visible) {
         resolve_overlaps_guaranteed(tree, root_id, anchor_id);
     }
 
@@ -619,12 +619,81 @@ pub fn layout_on_editor_toggle(tree: &mut FileTree, file_id: NodeId, mode: Layou
     layout_tree_with_options(tree, mode, false, Some(file_id), true);
 }
 
-/// Keep an editor card or dropped node steady while smoothly springing colliding neighbors aside.
-pub fn resolve_overlaps_around(tree: &mut FileTree, anchor_id: NodeId) {
+/// Validate the actual target envelopes, including collapsed siblings and editors.
+/// In radial mode the root encloses only direct files, with directories outside.
+fn branches_clear(tree: &FileTree, id: NodeId, depth: usize, mode: LayoutMode) -> Option<Rect> {
+    let node = tree.get(id)?;
+    let own = node_total_rect_at_depth(node, node.target_pos, depth);
+    let children = visible_children(tree, id);
+    if children.is_empty() {
+        return Some(own);
+    }
+    let hub = depth == 0 && mode == LayoutMode::Radial;
+    let mut content = own;
+    let mut blocks = vec![own];
+    let mut destinations = Vec::new();
+    for child in children {
+        let rect = branches_clear(tree, child, depth + 1, mode)?;
+        if mode == LayoutMode::LeftToRight && rect.left() < own.right() + 40.0 {
+            return None;
+        }
+        if hub && tree.get(child)?.is_dir() {
+            destinations.push(rect);
+        } else {
+            content = content.union(rect);
+            blocks.push(rect);
+        }
+    }
+    if mode == LayoutMode::LeftToRight {
+        // Siblings share a bus. Even horizontally separated cards need
+        // disjoint rows so a longer connector cannot pass through a nearer one.
+        let rows = &mut blocks[1..];
+        rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        if rows
+            .windows(2)
+            .any(|pair| pair[0].bottom() + NODE_CLEARANCE.y > pair[1].top())
+        {
+            return None;
+        }
+        return Some(pad_bubble_rect(content, depth));
+    }
+    blocks.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    for (i, a) in blocks.iter().enumerate() {
+        for b in &blocks[i + 1..] {
+            if b.left() > a.right() + NODE_CLEARANCE.x {
+                break;
+            }
+            if box_collides_one(*a, *b, NODE_CLEARANCE) {
+                return None;
+            }
+        }
+    }
+    let bounds = pad_bubble_rect(content, depth);
+    for (i, &dest) in destinations.iter().enumerate() {
+        if box_collides_one(bounds, dest, Vec2::splat(ROOT_ARROW_GAP - 1.0)) {
+            return None;
+        }
+        let arrow = radial_arrow_bezier(bounds, dest);
+        for (j, &other) in destinations.iter().enumerate() {
+            if i != j
+                && (box_collides_one(dest, other, ROOT_BUBBLE_GAP - Vec2::splat(1.0))
+                    || bezier_intersects_rect(arrow, other.expand(16.0)))
+            {
+                return None;
+            }
+        }
+    }
+    Some(bounds)
+}
+
+/// Preserve free placement when clear. Repack whole branches around a conflicting drop.
+pub fn resolve_overlaps_around(tree: &mut FileTree, anchor_id: NodeId, mode: LayoutMode) {
     let Some(root_id) = tree.root_id else {
         return;
     };
-    resolve_overlaps_guaranteed(tree, root_id, Some(anchor_id));
+    if branches_clear(tree, root_id, 0, mode).is_none() {
+        layout_tree_with_options(tree, mode, false, Some(anchor_id), true);
+    }
 }
 
 // ── NESTED BUBBLE 2D SKYLINE PACKER ──────────────────────────────────────────
@@ -2219,6 +2288,45 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_saved_pins_and_drops_repack_entire_branches() {
+        let tmp = tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            let dir = tmp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("file.rs"), "").unwrap();
+        }
+        let mut tree = FileTree::open_directory(tmp.path().to_owned(), false).unwrap();
+        let root = tree.root_id.unwrap();
+        tree.expand_all_dirs(root);
+        let ids = tree.get(root).unwrap().children.clone();
+        for mode in [LayoutMode::Radial, LayoutMode::LeftToRight] {
+            layout_tree(&mut tree, mode, true);
+            let pin = tree.get(ids[1]).unwrap().pos;
+            let child = tree.get(ids[0]).unwrap().children[0];
+            for restoring in [true, false] {
+                let node = tree.get_mut(child).unwrap();
+                node.pinned = true;
+                node.pos = pin;
+                node.target_pos = pin;
+                assert!(branches_clear(&tree, root, 0, mode).is_none());
+                if restoring {
+                    layout_tree(&mut tree, mode, false);
+                } else {
+                    resolve_overlaps_around(&mut tree, child, mode);
+                    tree.snap_all_to_targets();
+                    assert_eq!(tree.get(child).unwrap().pos, pin);
+                }
+                assert!(branches_clear(&tree, root, 0, mode).is_some());
+                if mode == LayoutMode::Radial {
+                    assert_no_radial_bubble_or_arrow_overlap(&tree, "pins");
+                } else {
+                    assert_no_ltr_arrow_intersects_any_node(&tree, "pins");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pinned_and_resized_editors_still_never_overlap() {
         let tmp = tempdir().unwrap();
         fs::write(tmp.path().join("alpha.rs"), "fn alpha() {}\n").unwrap();
@@ -2246,7 +2354,7 @@ mod tests {
         let alpha = children[0];
         let alpha_pos_before = tree.get(alpha).unwrap().target_pos;
         tree.get_mut(alpha).unwrap().editor_size = Vec2::new(820.0, 620.0);
-        resolve_overlaps_around(&mut tree, alpha);
+        resolve_overlaps_around(&mut tree, alpha, LayoutMode::Radial);
 
         assert_eq!(
             tree.get(alpha).unwrap().target_pos,

@@ -31,6 +31,10 @@ pub struct WorkspaceSnapshot {
     pub show_hidden: bool,
     pub camera_center: [f32; 2],
     pub camera_zoom: f32,
+    #[serde(default)]
+    pub viewport: Option<[f32; 2]>,
+    #[serde(default)]
+    pub root_collapsed: bool,
     pub expanded_dirs: Vec<String>,
     pub open_files: Vec<SavedOpenFile>,
     pub pinned_positions: Vec<SavedPinnedPos>,
@@ -161,6 +165,13 @@ impl AppStorage {
         };
         let key = root_path.to_string_lossy().into_owned();
 
+        // Anchored repacks translate the entire tree. Unpinned roots start at
+        // zero on reload, so store camera and pins in that same coordinate frame.
+        let origin = tree
+            .root_id
+            .and_then(|id| tree.get(id))
+            .filter(|root| !root.pinned)
+            .map_or(Vec2::ZERO, |root| root.target_pos);
         let mut expanded_dirs = Vec::new();
         let mut open_files = Vec::new();
         let mut pinned_positions = Vec::new();
@@ -177,7 +188,7 @@ impl AppStorage {
                 if node.pinned {
                     pinned_positions.push(SavedPinnedPos {
                         rel_path: String::new(),
-                        pos: [node.target_pos.x, node.target_pos.y],
+                        pos: (node.target_pos - origin).into(),
                     });
                 }
                 continue;
@@ -195,7 +206,7 @@ impl AppStorage {
             if node.pinned {
                 pinned_positions.push(SavedPinnedPos {
                     rel_path: rel,
-                    pos: [node.target_pos.x, node.target_pos.y],
+                    pos: (node.target_pos - origin).into(),
                 });
             }
         }
@@ -213,8 +224,13 @@ impl AppStorage {
             WorkspaceSnapshot {
                 layout_is_radial: settings.layout_mode == LayoutMode::Radial,
                 show_hidden: tree.show_hidden,
-                camera_center: [camera.center.x, camera.center.y],
+                camera_center: (camera.center - origin).into(),
                 camera_zoom: camera.zoom,
+                viewport: camera.viewport.map(Into::into),
+                root_collapsed: tree
+                    .root_id
+                    .and_then(|id| tree.get(id))
+                    .is_some_and(|root| !root.expanded),
                 expanded_dirs,
                 open_files,
                 pinned_positions,
@@ -297,8 +313,14 @@ impl AppStorage {
             }
         }
 
+        if snap.root_collapsed
+            && let Some(root) = tree.root_id.and_then(|id| tree.get_mut(id))
+        {
+            root.expanded = false;
+        }
         camera.center = Vec2::new(snap.camera_center[0], snap.camera_center[1]);
         camera.zoom = snap.camera_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        camera.viewport = snap.viewport.map(Vec2::from);
         camera.cancel_animation();
 
         true
@@ -328,6 +350,10 @@ mod tests {
         let mut camera = Camera::default();
         camera.center = Vec2::new(42.0, -18.0);
         camera.zoom = 0.85;
+        camera.viewport = Some(Vec2::new(800.0, 600.0));
+        tree.get_mut(root).unwrap().target_pos = Vec2::new(100.0, 50.0);
+        tree.get_mut(src_id).unwrap().pinned = true;
+        tree.get_mut(src_id).unwrap().target_pos = Vec2::new(400.0, 80.0);
         let settings = CanvasSettings {
             theme_mode: ThemeMode::Light,
             layout_mode: LayoutMode::LeftToRight,
@@ -369,6 +395,10 @@ mod tests {
         assert_eq!(fresh_settings.layout_mode, LayoutMode::LeftToRight);
         assert_eq!(fresh_settings.theme_mode, ThemeMode::Light);
         assert_eq!(fresh_tree.open_editor_count(), 1);
+        assert_eq!(fresh_cam.viewport, camera.viewport);
+        assert_eq!(fresh_cam.center, Vec2::new(-58.0, -68.0));
+        crate::layout::layout_tree(&mut fresh_tree, fresh_settings.layout_mode, false);
+        assert_eq!(fresh_tree.get(src_id).unwrap().pos, Vec2::new(300.0, 30.0));
         assert!((fresh_cam.zoom - 0.85).abs() < 1e-3);
     }
 }

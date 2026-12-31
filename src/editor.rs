@@ -52,7 +52,7 @@ pub fn render_editor_card(
         return;
     }
 
-    if cfg.zoom < 0.48 {
+    if cfg.zoom < 0.48 || card_screen_rect.width() < 180.0 || card_screen_rect.height() < 108.0 {
         render_zoomed_out_preview(
             canvas_ui,
             canvas_rect,
@@ -105,7 +105,7 @@ pub fn render_maximized_editor(
         theme_mode: cfg.theme_mode,
         palette: cfg.palette,
         zoom: 1.08,
-        base_font_size: (cfg.base_font_size + 1.0).min(24.0),
+        base_font_size: cfg.base_font_size,
         syntax_highlighting: cfg.syntax_highlighting,
         show_line_numbers: cfg.show_line_numbers,
         is_focused: true,
@@ -252,12 +252,8 @@ fn render_editor_surface(
         divider_stroke,
     );
 
-    let ui_font_size = if maximized {
-        12.5
-    } else {
-        (11.5 * cfg.zoom.clamp(0.78, 1.18)).clamp(9.5, 14.0)
-    };
-    let code_font_size = (cfg.base_font_size * cfg.zoom).clamp(8.5, 28.0);
+    let ui_font_size = if maximized { 12.5 } else { 11.5 };
+    let code_font_size = cfg.base_font_size;
     let scope_tag = if maximized { "max" } else { "card" };
 
     let builder =
@@ -314,8 +310,12 @@ fn render_editor_surface(
                     } else {
                         Sense::click_and_drag()
                     };
+                    let compact = header_ui_rect.width() < 420.0;
+                    let controls_width = if compact { 118.0 } else { 300.0 };
+                    let title_width = (ui.available_width() - controls_width).clamp(16.0, 280.0);
                     let title_resp = ui
-                        .add(
+                        .add_sized(
+                            Vec2::new(title_width, header_ui_rect.height()),
                             egui::Label::new(
                                 RichText::new(title_text)
                                     .size(ui_font_size)
@@ -359,7 +359,9 @@ fn render_editor_surface(
                         .and_then(|e| e.save_feedback.as_ref())
                         .filter(|(_, ts)| ts.elapsed() < Duration::from_secs(2))
                         .map(|(msg, _)| msg.clone());
-                    if let Some(msg) = feedback_text {
+                    if let Some(msg) =
+                        feedback_text.filter(|_| ui.available_width() > controls_width + 100.0)
+                    {
                         ui.label(
                             RichText::new(msg)
                                 .size(ui_font_size * 0.88)
@@ -417,17 +419,18 @@ fn render_editor_surface(
                         }
 
                         if !has_error {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Reload")
-                                            .size(ui_font_size * 0.86)
-                                            .color(pal.muted_text),
+                            if !compact
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Reload")
+                                                .size(ui_font_size * 0.86)
+                                                .color(pal.muted_text),
+                                        )
+                                        .frame(false),
                                     )
-                                    .frame(false),
-                                )
-                                .on_hover_text("Reload / revert this file from disk")
-                                .clicked()
+                                    .on_hover_text("Reload / revert this file from disk")
+                                    .clicked()
                             {
                                 actions.push(EditorAction::Revert(node_id));
                             }
@@ -441,17 +444,18 @@ fn render_editor_surface(
                             } else {
                                 pal.muted_text
                             };
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Find")
-                                            .size(ui_font_size * 0.86)
-                                            .color(find_color),
+                            if !compact
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Find")
+                                                .size(ui_font_size * 0.86)
+                                                .color(find_color),
+                                        )
+                                        .frame(false),
                                     )
-                                    .frame(false),
-                                )
-                                .on_hover_text("Find in this file")
-                                .clicked()
+                                    .on_hover_text("Find in this file")
+                                    .clicked()
                             {
                                 if let Some(ed) =
                                     tree.get_mut(node_id).and_then(|n| n.editor.as_mut())
@@ -462,7 +466,8 @@ fn render_editor_surface(
                             }
 
                             // Undo / Redo controls (shown in maximized view or when history exists)
-                            if (maximized || can_redo)
+                            if !compact
+                                && (maximized || can_redo)
                                 && ui
                                     .add_enabled(
                                         can_redo,
@@ -484,7 +489,8 @@ fn render_editor_surface(
                             {
                                 ed.redo();
                             }
-                            if (maximized || can_undo)
+                            if !compact
+                                && (maximized || can_undo)
                                 && ui
                                     .add_enabled(
                                         can_undo,
@@ -830,7 +836,7 @@ fn render_editor_surface(
             |ui| {
                 ui.set_clip_rect(canvas_rect.intersect(footer_rect));
                 ui.horizontal_centered(|ui| {
-                    let ftr_size = (10.0 * cfg.zoom.clamp(0.75, 1.15)).clamp(8.5, 12.0);
+                    let ftr_size = 10.0;
                     ui.label(
                         RichText::new(format!(
                             "Ln {cursor_ln}, Col {cursor_col}  •  {lang_label}  •  {line_count} ln"
